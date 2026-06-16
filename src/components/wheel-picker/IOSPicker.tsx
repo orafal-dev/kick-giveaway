@@ -30,9 +30,9 @@ export const IOSPicker = <T,>({
   const [scrollRound, setScrollRound] = useState(0);
   const onSettledRef = useRef(onSettled);
   const onActiveIndexChangeRef = useRef(onActiveIndexChange);
-  const spinStartedRef = useRef(false);
   const settledRef = useRef(false);
   const spinGenerationRef = useRef(0);
+  const wasSpinningRef = useRef(false);
   const lastRoundedRef = useRef(0);
   const lastActiveIndexRef = useRef(0);
   const spinConfigRef = useRef({
@@ -105,13 +105,16 @@ export const IOSPicker = <T,>({
 
   useEffect(() => {
     if (!spinning) {
-      spinStartedRef.current = false;
+      wasSpinningRef.current = false;
       settledRef.current = false;
       spinGenerationRef.current += 1;
       return;
     }
 
-    if (spinStartedRef.current) {
+    const isNewSpin = !wasSpinningRef.current;
+    wasSpinningRef.current = true;
+
+    if (!isNewSpin && settledRef.current) {
       return;
     }
 
@@ -128,7 +131,6 @@ export const IOSPicker = <T,>({
       return;
     }
 
-    spinStartedRef.current = true;
     settledRef.current = false;
     lastRoundedRef.current = 0;
     lastActiveIndexRef.current = 0;
@@ -153,10 +155,14 @@ export const IOSPicker = <T,>({
       onSettledRef.current?.(settledItem, settledIndex);
     };
 
+    const cancelSpin = (): void => {
+      spinGenerationRef.current += 1;
+    };
+
     if (reduceMotion) {
       position.set(target);
       finishSpin();
-      return;
+      return cancelSpin;
     }
 
     const controls = animate(position, target, {
@@ -168,10 +174,12 @@ export const IOSPicker = <T,>({
     void controls.finished.then(finishSpin);
 
     return () => {
-      spinGenerationRef.current += 1;
+      cancelSpin();
       controls.stop();
     };
-  }, [position, spinning]);
+    // Spin config is read from spinConfigRef; do not depend on `position` or the
+    // effect cleanup runs on every animation frame and cancels the spin early.
+  }, [spinning]);
 
   if (total === 0) {
     return null;

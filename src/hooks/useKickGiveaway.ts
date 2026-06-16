@@ -34,12 +34,16 @@ import {
   updateGiveawayDrawingDisplay,
 } from "@/services/giveawaySessionApi";
 import { useKickChatCollector } from "@/hooks/useKickChatCollector";
+import {
+  getSyncedSessionRefsAfterMerge,
+  mergeIncomingSessionState,
+  serializeGiveawaySettings,
+} from "@/hooks/giveawaySessionMerge.utils";
 
 const HEARTBEAT_INTERVAL_MS = 30_000;
 const SETTINGS_SYNC_DEBOUNCE_MS = 400;
 
-const serializeSettings = (value: GiveawaySettings): string =>
-  JSON.stringify(value);
+const serializeSettings = serializeGiveawaySettings;
 
 const applySessionState = (
   setters: {
@@ -109,10 +113,10 @@ export const useKickGiveaway = (sessionId: string) => {
   const [isPersistenceReady] = useState(true);
   const [isServerReady, setIsServerReady] = useState(false);
   const [serverUnavailable, setServerUnavailable] = useState(false);
-  const [channelName, setChannelName] = useState(
+  const [channelName, setChannelNameState] = useState(
     () => persistedBootstrap?.channelName ?? "",
   );
-  const [settings, setSettings] = useState<GiveawaySettings>(
+  const [settings, setSettingsState] = useState<GiveawaySettings>(
     () => persistedBootstrap?.settings ?? { ...DEFAULT_SETTINGS },
   );
   const [entrants, setEntrants] = useState<Entrant[]>([]);
@@ -160,8 +164,8 @@ export const useKickGiveaway = (sessionId: string) => {
 
   const stateSetters = useMemo(
     () => ({
-      setChannelName,
-      setSettings,
+      setChannelName: setChannelNameState,
+      setSettings: setSettingsState,
       setEntrants,
       setWinners,
       setPhase,
@@ -192,15 +196,25 @@ export const useKickGiveaway = (sessionId: string) => {
 
       latestUpdatedAtRef.current = state.updatedAt;
 
-      const localChannelName = channelNameRef.current.trim();
-      const mergedState =
-        state.channelName.trim() || !localChannelName
-          ? state
-          : { ...state, channelName: localChannelName };
+      const mergedState = mergeIncomingSessionState(state, {
+        channelName: channelNameRef.current,
+        settings: settingsRef.current,
+        syncedChannelName: syncedChannelNameRef.current,
+        syncedSettingsSnapshot: syncedSettingsSnapshotRef.current,
+      });
 
       applySessionState(stateSetters, mergedState);
-      syncedChannelNameRef.current = mergedState.channelName;
-      syncedSettingsSnapshotRef.current = serializeSettings(mergedState.settings);
+      channelNameRef.current = mergedState.channelName;
+      settingsRef.current = mergedState.settings;
+
+      const syncedRefs = getSyncedSessionRefsAfterMerge(mergedState, {
+        channelName: channelNameRef.current,
+        settings: settingsRef.current,
+        syncedChannelName: syncedChannelNameRef.current,
+        syncedSettingsSnapshot: syncedSettingsSnapshotRef.current,
+      });
+      syncedChannelNameRef.current = syncedRefs.syncedChannelName;
+      syncedSettingsSnapshotRef.current = syncedRefs.syncedSettingsSnapshot;
       setChatroomId(mergedState.chatroomId);
       setChannelId(mergedState.channelId);
     },
@@ -523,8 +537,10 @@ export const useKickGiveaway = (sessionId: string) => {
     resetGiveawayStartTracking();
     clearPersistedState();
     await runAction("clear");
-    setChannelName("");
-    setSettings({ ...DEFAULT_SETTINGS });
+    setChannelNameState("");
+    setSettingsState({ ...DEFAULT_SETTINGS });
+    channelNameRef.current = "";
+    settingsRef.current = { ...DEFAULT_SETTINGS };
     setIsChannelStepComplete(false);
   }, [resetGiveawayStartTracking, runAction]);
 
@@ -536,11 +552,23 @@ export const useKickGiveaway = (sessionId: string) => {
   const finalizeDraw = useCallback(
     async (winner: Entrant): Promise<void> => {
       if (!sessionId || serverUnavailable) {
+        setIsDrawing(false);
+        setDrawTarget(null);
         return;
       }
 
-      const { state } = await finalizeGiveawayDraw(sessionId, { winner });
-      applyServerState(state);
+      try {
+        const { state } = await finalizeGiveawayDraw(sessionId, { winner });
+        applyServerState(state);
+      } catch (error) {
+        setIsDrawing(false);
+        setDrawTarget(null);
+        setErrorMessage(
+          error instanceof Error
+            ? error.message
+            : "Failed to finalize the draw.",
+        );
+      }
     },
     [applyServerState, serverUnavailable, sessionId],
   );
@@ -557,9 +585,18 @@ export const useKickGiveaway = (sessionId: string) => {
     await runAction("stop");
   }, [runAction]);
 
+  const setChannelName = useCallback((value: string): void => {
+    channelNameRef.current = value;
+    setChannelNameState(value);
+  }, []);
+
   const updateSettings = useCallback(
     (partial: Partial<GiveawaySettings>): void => {
-      setSettings((previous) => ({ ...previous, ...partial }));
+      setSettingsState((previous) => {
+        const next = { ...previous, ...partial };
+        settingsRef.current = next;
+        return next;
+      });
     },
     [],
   );
